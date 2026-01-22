@@ -1,0 +1,220 @@
+import asyncio
+import logging
+import os
+import random
+from typing import Dict, Set
+from dotenv import load_dotenv
+
+from aiogram import Bot, Dispatcher, Router, F
+from aiogram.filters import Command
+from aiogram.types import (
+    Message, CallbackQuery,
+    InlineKeyboardButton, InlineKeyboardMarkup
+)
+
+load_dotenv()
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
+
+bot = Bot(token="8527975938:AAFLN6RQsCRUPIDE_OA5tK2LoDpX9W4kfpw")
+dp = Dispatcher()
+router = Router()
+dp.include_router(router)
+
+FACTS = [
+    {
+        "text": "Вода кипит при 100 °C при нормальном атмосферном давлении.",
+        "is_true": True,
+        "info": "При давлении 1 атм вода кипит около 100 °C, но на высоте температура кипения ниже."
+    },
+    {
+        "text": "Антибиотики эффективно лечат вирусные инфекции, такие как грипп.",
+        "is_true": False,
+        "info": "Антибиотики действуют только на бактерии. Вирусы лечат противовирусными препаратами."
+    },
+    {
+        "text": "Солнце - это звезда.",
+        "is_true": True,
+        "info": "Солнце - жёлтый карлик, звезда главной последовательности."
+    },
+    {
+        "text": "Пингвины умеют летать как обычные птицы.",
+        "is_true": False,
+        "info": "Пингвины утратили способность к полёту. Крылья превратились в ласты для плавания."
+    },
+    {
+        "text": "У человека в ДНК закодирована вся информация о строении организма.",
+        "is_true": True,
+        "info": "ДНК содержит генетическую информацию для синтеза белков и развития организма."
+    },
+]
+
+user_current_fact: Dict[int, dict] = {}
+user_stats: Dict[int, dict] = {}
+user_used_facts: Dict[int, Set[int]] = {}
+
+
+def get_user_stats(user_id: int) -> dict:
+    if user_id not in user_stats:
+        user_stats[user_id] = {"correct": 0, "total": 0}
+    return user_stats[user_id]
+
+
+def get_user_used_facts(user_id: int) -> Set[int]:
+    if user_id not in user_used_facts:
+        user_used_facts[user_id] = set()
+    return user_used_facts[user_id]
+
+
+def get_unused_facts(user_id: int) -> list:
+    used_indices = get_user_used_facts(user_id)
+    return [fact for i, fact in enumerate(FACTS) if i not in used_indices]
+
+
+def build_game_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [
+            InlineKeyboardButton(text="Правда", callback_data="true"),
+            InlineKeyboardButton(text="Ложь", callback_data="false"),
+        ],
+        [InlineKeyboardButton(text="Следующий факт", callback_data="next")],
+        [InlineKeyboardButton(text="Итоги", callback_data="stats")]
+    ])
+
+
+def build_end_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="Новая игра", callback_data="restart")]
+    ])
+
+
+async def send_new_fact(target_message: Message, user_id: int, edit: bool = False) -> None:
+    unused = get_unused_facts(user_id)
+    if not unused:
+        await show_final_results(target_message, user_id, edit)
+        return
+
+    fact = random.choice(unused)
+    fact_index = FACTS.index(fact)
+    user_current_fact[user_id] = fact
+    get_user_used_facts(user_id).add(fact_index)
+
+    text = f"Вопрос:\n\n{fact['text']}\n\nВыбери: правда или ложь?"
+
+    if edit:
+        await target_message.edit_text(text, reply_markup=build_game_keyboard())
+    else:
+        await target_message.answer(text, reply_markup=build_game_keyboard())
+
+
+async def show_final_results(target_message: Message, user_id: int, edit: bool = False) -> None:
+    stats = get_user_stats(user_id)
+    total = stats["total"]
+    correct = stats["correct"]
+    wrong = total - correct
+    percent = (correct / total * 100) if total > 0 else 0
+
+    # Список правильных и неправильных фактов
+    correct_facts = []
+    wrong_facts = []
+
+    used_indices = sorted(get_user_used_facts(user_id))
+    for i in used_indices:
+        fact = FACTS[i]
+        if fact["is_true"]:
+            correct_facts.append(f"- {fact['text']}")
+        else:
+            wrong_facts.append(f"- {fact['text']}")
+
+
+    correct_text = "\n".join(correct_facts)
+    wrong_text = "\n".join(wrong_facts)
+
+    text = (
+        f"Игра завершена!\n\n"
+        f"Итоги:\n"
+        f"Правильных: {correct}\n"
+        f"Неправильных: {wrong}\n"
+        f"Точность: {percent:.1f}%\n\n"
+        f"Правильные факты:\n{correct_text}\n\n"
+        f"Неправильные утверждения:\n{wrong_text}\n\n"
+        f"Спасибо за игру!\n"
+        f"Начни новую?"
+    )
+
+    if edit:
+        await target_message.edit_text(text, reply_markup=build_end_keyboard())
+    else:
+        await target_message.answer(text, reply_markup=build_end_keyboard())
+
+
+@router.message(Command("start"))
+async def start_handler(message: Message):
+    await message.answer(
+        "Добро пожаловать в игру «Научная Правда/Ложь»!\n\n"
+        "Как играть:\n"
+        "• Я отправляю научный факт\n"
+        "• Ты выбираешь: Правда или Ложь\n"
+        "• Получаешь объяснение\n\n"
+        "Напиши /next для первого факта!"
+    )
+
+
+@router.message(Command("next"))
+async def next_handler(message: Message):
+    await send_new_fact(message, message.from_user.id)
+
+
+@router.callback_query(F.data.in_(["true", "false", "next", "stats", "restart"]))
+async def game_callback(callback: CallbackQuery):
+    user_id = callback.from_user.id
+    data = callback.data
+
+    if data == "restart":
+        user_stats[user_id] = {"correct": 0, "total": 0}
+        user_current_fact.pop(user_id, None)
+        user_used_facts[user_id] = set()
+        await send_new_fact(callback.message, user_id, edit=True)
+        await callback.answer("Новая игра начата!")
+        return
+
+    if data == "stats":
+        await show_final_results(callback.message, user_id, edit=True)
+        await callback.answer("Итоги показаны!")
+        return
+
+    if data == "next":
+        await send_new_fact(callback.message, user_id, edit=True)
+        await callback.answer("Новый факт!")
+        return
+
+    # Обработка ответа true/false
+    fact = user_current_fact.get(user_id)
+    if not fact:
+        await callback.message.edit_text("Факт не найден. Напиши /next")
+        await callback.answer()
+        return
+
+    user_answer = (data == "true")
+    is_correct = (user_answer == fact["is_true"])
+    stats = get_user_stats(user_id)
+    stats["total"] += 1
+    if is_correct:
+        stats["correct"] += 1
+
+    result_text = "Отлично!" if is_correct else "Попробуй ещё!"
+
+    text = (
+        f"{result_text}\n\n"
+        f"Факт: {fact['text']}\n"
+        f"Ответ: {fact['info']}\n\n"
+        "Нажми «Следующий факт» или «Итоги»"
+    )
+
+    await callback.message.edit_text(text, reply_markup=build_game_keyboard())
+    await callback.answer(f"Правильно: {is_correct}")
+
+
+async def main():
+    logger.info("Бот запускается...")
+    await dp.start_polling(bot)
